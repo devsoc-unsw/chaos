@@ -1,0 +1,5 @@
+[workspace]
+resolver = "2"
+members = ["server", "scheduler"]
+# database-seeding is a separate crate with its own lockfile, run by hand.
+exclude = ["database-seeding"]

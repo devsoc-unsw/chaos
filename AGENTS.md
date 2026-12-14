@@ -14,7 +14,8 @@
 - **Run**: `cd backend/server && cargo run`
 - **Format**: `cd backend/server && cargo fmt`
 - **Check**: `cd backend/server && cargo check`
-- **Test**: `cd backend/server && cargo test`
+- **Test**: `cd backend && cargo test --workspace` (all crates; `#[sqlx::test]` tests need `DATABASE_URL` pointing at a Postgres server and create a throwaway database per test)
+- **Workspace**: `backend/Cargo.toml` is a Cargo workspace with `server` and `scheduler` (a pure scheduling library: no I/O, no server dependency). `database-seeding` is excluded and keeps its own lockfile. Build output goes to `backend/target/`.
 
 ### Database
 

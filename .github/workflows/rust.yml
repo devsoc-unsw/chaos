@@ -2,7 +2,7 @@ name: Rust
 
 on:
   pull_request:
-    branches: [main, "renovate/*", "CHAOS-224-KHAOS-rewrite", "CHAOS-571-integrate-be-fe", "CHAOS-598-nextjs"]
+    branches: [main, staging, "renovate/*", "CHAOS-224-KHAOS-rewrite", "CHAOS-571-integrate-be-fe", "CHAOS-598-nextjs"]
     paths:
       - "backend/**"
       - ".github/workflows/rust.yml"
@@ -68,7 +68,7 @@ jobs:
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
-            backend/server/target/
+            backend/target/
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-
       - name: Migrate DB
@@ -85,8 +85,13 @@ jobs:
         working-directory: backend
         run: buf generate buf.build/authzed/api --include-imports --template buf.gen.yaml
       - name: Build
-        working-directory: backend/server
-        run: cargo build
+        working-directory: backend
+        run: cargo build --workspace --all-targets
+      - name: Test
+        working-directory: backend
+        env:
+          DATABASE_URL: postgres://postgres:password@localhost:5432/chaos
+        run: cargo test --workspace
       - name: Database Seeding
         working-directory: backend/database-seeding
         run: |

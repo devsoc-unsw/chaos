@@ -14,20 +14,23 @@ RUN cargo install cargo-chef
 WORKDIR /backend
 
 FROM chef AS planner
+# The backend is a Cargo workspace (server + scheduler) rooted at /backend.
+COPY Cargo.toml Cargo.lock ./
 COPY server/ ./server/
-WORKDIR /backend/server
+COPY scheduler/ ./scheduler/
 RUN cargo chef prepare --recipe-path recipe.json
 
 FROM chef AS builder
 COPY migrations/ ./migrations/
 COPY spicedb/ ./spicedb/
 
-WORKDIR /backend/server
-COPY --from=planner /backend/server/recipe.json ./recipe.json
+COPY --from=planner /backend/recipe.json ./recipe.json
 
-RUN cargo chef cook --release --recipe-path recipe.json
+RUN cargo chef cook --release -p server --recipe-path recipe.json
 
-COPY server/ ./
+COPY Cargo.toml Cargo.lock ./
+COPY server/ ./server/
+COPY scheduler/ ./scheduler/
 
 # Generate the SpiceDB gRPC bindings. They are not committed (see
 # backend/.gitignore), so this must run before any compilation that includes
@@ -37,11 +40,9 @@ COPY buf.gen.yaml ./
 RUN buf generate buf.build/authzed/api --include-imports --template buf.gen.yaml
 
 # Build the server binary
-WORKDIR /backend/server
-
 ENV SQLX_OFFLINE=true
 
-RUN cargo build --release
+RUN cargo build --release -p server
 
 FROM debian:trixie-slim
 
@@ -55,7 +56,7 @@ RUN apt-get update && apt-get install -y \
 RUN groupadd --system --gid 1001 chaos
 RUN useradd --system --uid 1001 --gid chaos rust
 
-COPY --from=builder --chown=chaos:rust /backend/server/target/release/server /backend/server
+COPY --from=builder --chown=chaos:rust /backend/target/release/server /backend/server
 
 USER rust
 

@@ -1,0 +1,9 @@
+[package]
+name = "scheduler"
+version = "0.1.0"
+edition = "2021"
+description = "Generic interview scheduling: offerable windows, panels and edit planning. Pure logic, no I/O."
+
+# Keep this crate free of I/O. Allowed dependencies: chrono, chrono-tz, serde,
+# thiserror. Never sqlx, axum, tonic, tokio or the server crate.
+[dependencies]
