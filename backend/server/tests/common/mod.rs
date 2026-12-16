@@ -2,8 +2,6 @@
 //!
 //! Each `#[sqlx::test]` gets its own fresh database with every migration
 //! applied, so fixtures insert directly with plain SQL and return the new ids.
-//! Interview fixtures (`seed_director`, `seed_weekly`, `seed_booking`) are
-//! added with the Phase 1 schema they depend on.
 
 #![allow(dead_code)]
 
@@ -123,4 +121,147 @@ pub async fn seed_application(
         .expect("seed_application: submit");
     tx.commit().await.expect("commit");
     id
+}
+
+/// Inserts a new user and makes them a director of `campaign_role_id`.
+/// Returns the user id.
+pub async fn seed_director(pool: &PgPool, campaign_role_id: i64) -> i64 {
+    let user_id = seed_user(pool).await;
+    sqlx::query("INSERT INTO campaign_role_directors (campaign_role_id, user_id) VALUES ($1, $2)")
+        .bind(campaign_role_id)
+        .bind(user_id)
+        .execute(pool)
+        .await
+        .expect("seed_director");
+    user_id
+}
+
+/// Inserts one weekly availability rule. `weekday` is 0 = Monday; minutes are
+/// since local midnight. Returns the database result, so tests can assert that
+/// invalid rules are rejected.
+pub async fn seed_weekly(
+    pool: &PgPool,
+    campaign_id: i64,
+    user_id: i64,
+    weekday: i16,
+    start_minute: i16,
+    end_minute: i16,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO interview_availability_rules
+           (campaign_id, user_id, weekday, start_minute, end_minute)
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(campaign_id)
+    .bind(user_id)
+    .bind(weekday)
+    .bind(start_minute)
+    .bind(end_minute)
+    .execute(pool)
+    .await
+    .map(|_| ())
+}
+
+/// Status of a booking: a hold (expires in 3 minutes) or a confirmed booking.
+#[derive(Clone, Copy)]
+pub enum Booking {
+    Held,
+    Confirmed,
+}
+
+impl Booking {
+    fn as_str(self) -> &'static str {
+        match self {
+            Booking::Held => "held",
+            Booking::Confirmed => "confirmed",
+        }
+    }
+}
+
+/// Books `application_id` in its campaign from `start` (a timestamptz literal,
+/// e.g. `"2030-07-03 10:00+10"`) for `minutes`, covering `roles`, with
+/// `panel` as `(user_id, campaign_role_id)` pairs. All rows are inserted in
+/// one transaction, so a rejected row leaves nothing behind. Returns the
+/// booking id, or the database error for tests that expect a violation.
+pub async fn seed_booking(
+    pool: &PgPool,
+    application_id: i64,
+    status: Booking,
+    start: &str,
+    minutes: i32,
+    roles: &[i64],
+    panel: &[(i64, i64)],
+) -> Result<i64, sqlx::Error> {
+    let id = next_id();
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO interview_bookings
+           (id, campaign_id, application_id, during, status, hold_expires_at, booked_by)
+         SELECT $1, campaign_id, id,
+                tstzrange($3::timestamptz, $3::timestamptz + make_interval(mins => $4)),
+                $5,
+                CASE WHEN $5 = 'held' THEN now() + interval '3 minutes' END,
+                'applicant'
+         FROM applications WHERE id = $2",
+    )
+    .bind(id)
+    .bind(application_id)
+    .bind(start)
+    .bind(minutes)
+    .bind(status.as_str())
+    .execute(&mut *tx)
+    .await?;
+    for campaign_role_id in roles {
+        sqlx::query(
+            "INSERT INTO interview_booking_roles (booking_id, application_id, campaign_role_id, status)
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(id)
+        .bind(application_id)
+        .bind(campaign_role_id)
+        .bind(status.as_str())
+        .execute(&mut *tx)
+        .await?;
+    }
+    for (user_id, campaign_role_id) in panel {
+        sqlx::query(
+            "INSERT INTO interview_booking_panel (booking_id, user_id, campaign_role_id, during)
+             SELECT $1, $2, $3, during FROM interview_bookings WHERE id = $1",
+        )
+        .bind(id)
+        .bind(user_id)
+        .bind(campaign_role_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(id)
+}
+
+/// Returns the number of rows in `table`. Test code passes only literal
+/// table names, so the interpolated query is safe.
+pub async fn count_rows(pool: &PgPool, table: &'static str) -> i64 {
+    let sql = sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}"));
+    let (count,): (i64,) = sqlx::query_as(sql)
+        .fetch_one(pool)
+        .await
+        .expect("count_rows");
+    count
+}
+
+/// SQLSTATE codes for the constraint violations the schema tests expect.
+pub const CHECK_VIOLATION: &str = "23514";
+pub const UNIQUE_VIOLATION: &str = "23505";
+pub const EXCLUSION_VIOLATION: &str = "23P01";
+pub const FOREIGN_KEY_VIOLATION: &str = "23503";
+
+/// Asserts that `result` failed with the database error `sqlstate`.
+#[track_caller]
+pub fn assert_violation<T: std::fmt::Debug>(result: Result<T, sqlx::Error>, sqlstate: &str) {
+    let error = result.expect_err("expected a constraint violation");
+    let code = error
+        .as_database_error()
+        .and_then(|db| db.code())
+        .unwrap_or_else(|| panic!("expected a database error, got {error}"));
+    assert_eq!(code, sqlstate, "{error}");
 }
