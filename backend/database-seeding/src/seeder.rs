@@ -19,9 +19,9 @@ pub struct Seeder {
 }
 
 pub async fn init() -> Seeder {
-    let seeder = Seeder {
-        app_state: init_app_state().await,
-    };
+    // Nothing here checks permissions, so the SpiceDB token receiver is unused.
+    let (app_state, _) = init_app_state().await;
+    let seeder = Seeder { app_state };
 
     seeder
 }
