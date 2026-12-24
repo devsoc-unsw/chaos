@@ -117,7 +117,8 @@ async fn load_includes_rules_overrides_bookings_and_roles(pool: PgPool) {
            interview_duration_minutes = 30,
            interview_followup_minutes = 45,
            max_roles_per_interview = 2,
-           interview_min_times_offered = 7
+           interview_min_times_offered = 7,
+           interview_booking_closes_hours_before = 48
          WHERE id = $1",
     )
     .bind(campaign_id)
@@ -223,6 +224,7 @@ async fn load_includes_rules_overrides_bookings_and_roles(pool: PgPool) {
     assert_eq!(settings.followup_minutes, 45);
     assert_eq!(settings.max_roles_per_interview, Some(2));
     assert_eq!(settings.min_times_offered, 7);
+    assert_eq!(settings.booking_closes_hours_before, 48);
 
     let roles: Vec<_> = state
         .roles

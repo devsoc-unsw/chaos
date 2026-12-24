@@ -12,9 +12,9 @@
 use crate::models::application::ApplicationStatus;
 use crate::models::error::ChaosError;
 use crate::models::interview::{
-    AppliedRole, BookingState, DirectorsAttend, InterviewApplication, InterviewBooking,
-    InterviewDirector, InterviewPanel, InterviewRole, InterviewSettings, InterviewState,
-    MinuteRange, PanelSeat, TimeRange,
+    AppliedRole, BookingChoice, BookingState, DirectorsAttend, InterviewApplication,
+    InterviewBooking, InterviewDirector, InterviewPanel, InterviewRole, InterviewSettings,
+    InterviewState, MinuteRange, PanelSeat, TimeRange,
 };
 use chrono::{DateTime, DurationRound, TimeDelta, Utc, Weekday};
 use chrono_tz::Tz;
@@ -75,7 +75,7 @@ pub fn to_pool(state: &InterviewState, from: DateTime<Utc>) -> Result<Option<Poo
         people: state
             .directors
             .iter()
-            .map(to_person)
+            .map(|director| to_person(director, starts_at, ends_at))
             .collect::<Result<_, _>>()?,
         groups: state.roles.iter().map(to_group).collect(),
         meeting_minutes: convert(duration_minutes, "interview length")?,
@@ -90,16 +90,17 @@ pub fn to_pool(state: &InterviewState, from: DateTime<Utc>) -> Result<Option<Poo
 ///
 /// Only roles whose status is Interview are requested, most preferred first.
 /// A new booking asks for those without a confirmed interview. Moving the main
-/// interview asks for all of them except those whose own interview has already
-/// started; moving a follow-up asks for the ones it covers plus those without an
-/// interview.
+/// interview asks for all of them except those whose own interview is past the
+/// booking cutoff or over; moving a follow-up asks for the ones it covers plus
+/// those without an interview.
 ///
 /// # Arguments
 ///
 /// * `settings` - The campaign's interview settings
 /// * `application` - The applicant's roles and bookings
 /// * `replaces` - The confirmed booking being rescheduled, if any
-/// * `now` - The current time, which decides which interviews have started
+/// * `now` - The current time, which decides which interviews are past the
+///   cutoff
 ///
 /// # Returns
 ///
@@ -135,12 +136,14 @@ pub fn to_request(
     let is_main = main.map(|booking| booking.id) == replaces;
 
     // Moving the main interview may take over ports from upcoming follow-ups,
-    // but never from one that has started: nobody is interviewed twice.
+    // but never from one past the cutoff: nobody is interviewed twice, and no
+    // director loses an interview at short notice.
+    let cutoff = settings.booking_cutoff(now);
     let covered_elsewhere = |role: &AppliedRole| {
         confirmed
             .iter()
             .filter(|booking| Some(booking.id) != replaces)
-            .filter(|booking| !is_main || booking.time.starts_at <= now)
+            .filter(|booking| !is_main || booking.time.starts_at <= cutoff)
             .any(|booking| booking.campaign_role_ids.contains(&role.campaign_role_id))
     };
     let groups_by_preference: Vec<i64> = roles
@@ -170,6 +173,45 @@ pub fn to_request(
     }))
 }
 
+/// Works out when the chosen interview ends and who sits on it.
+///
+/// # Arguments
+///
+/// * `state` - The campaign's settings, roles and directors
+/// * `application` - The applicant's roles and bookings
+/// * `choice` - The time the applicant picked, and the roles shown for it
+/// * `now` - The current time. Times that start before this plus the campaign's
+///   booking cutoff are closed
+///
+/// # Returns
+///
+/// * `Result<Option<(TimeRange, InterviewPanel)>, ChaosError>` - The interview's
+///   time and panel, or `None` when the choice can't be booked any more
+pub fn assign_panel(
+    state: &InterviewState,
+    application: &InterviewApplication,
+    choice: &BookingChoice,
+    now: DateTime<Utc>,
+) -> Result<Option<(TimeRange, InterviewPanel)>, ChaosError> {
+    let Some(pool) = to_pool(state, state.settings.booking_cutoff(now))? else {
+        return Ok(None);
+    };
+    let replaces = choice.replaces_booking_id;
+    let Some(request) = to_request(&state.settings, application, replaces, now)? else {
+        return Ok(None);
+    };
+    let Some(panel) = scheduler::assign(&pool, &request, choice.start, &choice.role_ids)? else {
+        return Ok(None);
+    };
+
+    let minutes = request.meeting_minutes.unwrap_or(pool.meeting_minutes);
+    let time = TimeRange {
+        starts_at: choice.start,
+        ends_at: choice.start + TimeDelta::minutes(minutes.into()),
+    };
+    Ok(Some((time, from_panel(panel))))
+}
+
 /// Translates a panel the scheduler picked back into users and campaign roles.
 ///
 /// # Arguments
@@ -194,7 +236,19 @@ pub fn from_panel(panel: Panel) -> InterviewPanel {
 }
 
 /// Translates a director, with their hours and bookings, into a person.
-fn to_person(director: &InterviewDirector) -> Result<Person, ChaosError> {
+///
+/// Every booking makes them busy, but only those within the interview period
+/// count towards how much they have to do. Past campaigns don't.
+fn to_person(
+    director: &InterviewDirector,
+    period_starts_at: DateTime<Utc>,
+    period_ends_at: DateTime<Utc>,
+) -> Result<Person, ChaosError> {
+    let in_period = director
+        .booked
+        .iter()
+        .filter(|time| time.starts_at < period_ends_at && time.ends_at > period_starts_at)
+        .count();
     let rules = director
         .rules
         .iter()
@@ -226,7 +280,7 @@ fn to_person(director: &InterviewDirector) -> Result<Person, ChaosError> {
         rules,
         overrides,
         booked: director.booked.iter().map(to_interval).collect(),
-        load: convert(director.booked.len(), "number of bookings")?,
+        load: convert(in_period, "number of bookings")?,
     })
 }
 

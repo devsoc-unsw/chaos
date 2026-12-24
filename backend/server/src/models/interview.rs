@@ -11,7 +11,7 @@
 #![allow(dead_code)]
 
 use crate::models::application::ApplicationStatus;
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 use serde::Deserialize;
 
 /// Everything about a campaign that scheduling its interviews needs.
@@ -45,6 +45,17 @@ pub struct InterviewSettings {
     pub max_roles_per_interview: Option<i32>,
     /// Fewest times to offer an applicant, when that many exist.
     pub min_times_offered: i32,
+    /// How many hours before it starts an interview can last be booked, moved
+    /// or cancelled.
+    pub booking_closes_hours_before: i32,
+}
+
+impl InterviewSettings {
+    /// The booking cutoff at `now`: an interview that starts at or before this
+    /// time can no longer be booked, moved or cancelled.
+    pub fn booking_cutoff(&self, now: DateTime<Utc>) -> DateTime<Utc> {
+        now + TimeDelta::hours(self.booking_closes_hours_before.into())
+    }
 }
 
 /// Whether one or every director of a role must attend its interviews.
@@ -182,4 +193,37 @@ pub struct PanelSeat {
     pub user_id: i64,
     /// The ID of the campaign role they sit for.
     pub campaign_role_id: i64,
+}
+
+/// The interview time an applicant picked. Holding it and confirming it both
+/// send the same choice, so a confirm still works after the hold has expired.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookingChoice {
+    /// When the interview starts.
+    pub start: DateTime<Utc>,
+    /// IDs of the campaign roles shown for that time. The interview covers at
+    /// least these, or isn't booked.
+    pub role_ids: Vec<i64>,
+    /// The confirmed booking this one replaces, when rescheduling.
+    pub replaces_booking_id: Option<i64>,
+}
+
+/// What came of asking to hold a time.
+#[derive(Clone, Debug)]
+#[must_use]
+pub enum HoldOutcome {
+    /// The time is kept for the applicant until the hold expires.
+    Held(InterviewBooking),
+    /// The time can't be booked as chosen any more, and nothing was changed.
+    Taken,
+}
+
+/// What came of asking to confirm a time.
+#[derive(Clone, Debug)]
+#[must_use]
+pub enum ConfirmOutcome {
+    /// The interview is booked.
+    Confirmed(InterviewBooking),
+    /// The time can't be booked as chosen any more, and nothing was changed.
+    Taken,
 }

@@ -34,6 +34,7 @@ fn settings() -> InterviewSettings {
         followup_minutes: 15,
         max_roles_per_interview: Some(2),
         min_times_offered: 5,
+        booking_closes_hours_before: 24,
     }
 }
 
@@ -179,6 +180,26 @@ fn directors_map_to_people() {
     assert!(sam.overrides[1].ranges.is_empty());
     assert_eq!(sam.booked, [interval(first), interval(second)]);
     assert_eq!(sam.load, 2);
+}
+
+/// Last year's interviews don't make a director busier this year. They are
+/// still passed on as booked time.
+#[test]
+fn load_counts_only_interviews_in_the_period() {
+    let mut state = state();
+    state.directors[0].booked = vec![
+        range("2026-03-03T01:00:00Z", "2026-03-03T01:30:00Z"),
+        range("2027-02-28T23:30:00Z", "2027-03-01T00:00:00Z"),
+        range("2027-03-01T00:00:00Z", "2027-03-01T00:30:00Z"),
+        range("2027-03-14T23:30:00Z", "2027-03-15T00:00:00Z"),
+        range("2027-03-15T00:00:00Z", "2027-03-15T00:30:00Z"),
+    ];
+    // Interviews earlier in the period count, though they are over by now.
+    let pool = to_pool(&state, at("2027-03-10T00:00:00Z"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(pool.people[0].load, 2);
+    assert_eq!(pool.people[0].booked.len(), 5);
 }
 
 #[test]
@@ -473,9 +494,10 @@ fn port_already_interviewed_is_not_requested_again() {
         assert_eq!(request.meeting_minutes, None, "still the main interview");
         request.groups_by_preference
     };
-    // Not started yet: one new time may cover it too.
-    assert_eq!(ports("2027-03-03T00:59:59Z"), [MARKETING, EVENTS, DESIGN]);
-    // From the moment it starts, it counts as done.
+    // More than 24 hours away: one new time may cover it too.
+    assert_eq!(ports("2027-03-02T00:59:59Z"), [MARKETING, EVENTS, DESIGN]);
+    // From the cutoff on it stays, so its directors aren't let down late.
+    assert_eq!(ports("2027-03-02T01:00:00Z"), [MARKETING, DESIGN]);
     assert_eq!(ports("2027-03-03T01:00:00Z"), [MARKETING, DESIGN]);
     assert_eq!(ports("2027-03-04T00:00:00Z"), [MARKETING, DESIGN]);
 }
