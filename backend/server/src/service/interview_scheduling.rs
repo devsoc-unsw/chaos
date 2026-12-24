@@ -1,0 +1,292 @@
+//! Translates chaos interview data to and from the `scheduler` crate.
+//!
+//! This is the only file in the server that imports `scheduler`. The crate
+//! works with people, groups and requests; here a director is a person, a
+//! campaign role is a group and an application is a request. Nothing in this
+//! file reads or writes the database.
+
+// The server binary has no caller until the interview endpoints exist; remove
+// this once it does.
+#![allow(dead_code)]
+
+use crate::models::application::ApplicationStatus;
+use crate::models::error::ChaosError;
+use crate::models::interview::{
+    AppliedRole, BookingState, DirectorsAttend, InterviewApplication, InterviewBooking,
+    InterviewDirector, InterviewPanel, InterviewRole, InterviewSettings, InterviewState,
+    MinuteRange, PanelSeat, TimeRange,
+};
+use chrono::{DateTime, DurationRound, TimeDelta, Utc, Weekday};
+use chrono_tz::Tz;
+use scheduler::{
+    Calendar, DateOverride, Group, Interval, InvalidInput, Need, Panel, Person, Pool, Request,
+    WeeklyRule, SLOT_MINUTES,
+};
+use std::cmp::Reverse;
+
+/// Input the scheduler refuses is a bad request, with the scheduler's reason.
+impl From<InvalidInput> for ChaosError {
+    fn from(error: InvalidInput) -> Self {
+        ChaosError::BadRequestWithMessage(error.to_string())
+    }
+}
+
+/// Translates a campaign's interview state into the scheduler's pool.
+///
+/// # Arguments
+///
+/// * `state` - The campaign's settings, roles and directors
+/// * `from` - Earliest time an interview may start. The pool's calendar starts
+///   at this or the period start, whichever is later, rounded up to a slot
+///
+/// # Returns
+///
+/// * `Result<Option<Pool>, ChaosError>` - The pool, `None` when no bookable
+///   time is left, or a bad request naming the settings that are missing or
+///   invalid
+pub fn to_pool(state: &InterviewState, from: DateTime<Utc>) -> Result<Option<Pool>, ChaosError> {
+    let settings = &state.settings;
+    let (Some(starts_at), Some(ends_at), Some(timezone), Some(duration_minutes)) = (
+        settings.period_starts_at,
+        settings.period_ends_at,
+        settings.timezone.as_deref(),
+        settings.duration_minutes,
+    ) else {
+        return Err(missing_settings(settings));
+    };
+    let timezone: Tz = timezone.parse().map_err(|_| {
+        ChaosError::BadRequestWithMessage(format!("Unknown interview time zone: {timezone}"))
+    })?;
+
+    let slot = TimeDelta::minutes(SLOT_MINUTES.into());
+    let start = starts_at
+        .max(from)
+        .duration_round_up(slot)
+        .map_err(|_| out_of_range("interview period start"))?;
+    if ends_at - start < slot {
+        return Ok(None);
+    }
+
+    Ok(Some(Pool {
+        calendar: Calendar {
+            period: Interval::new(start, ends_at),
+            timezone,
+        },
+        people: state
+            .directors
+            .iter()
+            .map(to_person)
+            .collect::<Result<_, _>>()?,
+        groups: state.roles.iter().map(to_group).collect(),
+        meeting_minutes: convert(duration_minutes, "interview length")?,
+        max_groups_per_meeting: settings
+            .max_roles_per_interview
+            .map_or(Ok(u32::MAX), |max| convert(max, "max roles per interview"))?,
+        min_windows: convert(settings.min_times_offered, "minimum times offered")?,
+    }))
+}
+
+/// Translates the interview an applicant can book next into a request.
+///
+/// Only roles whose status is Interview are requested, most preferred first.
+/// A new booking asks for those without a confirmed interview. Moving the main
+/// interview asks for all of them except those whose own interview has already
+/// started; moving a follow-up asks for the ones it covers plus those without an
+/// interview.
+///
+/// # Arguments
+///
+/// * `settings` - The campaign's interview settings
+/// * `application` - The applicant's roles and bookings
+/// * `replaces` - The confirmed booking being rescheduled, if any
+/// * `now` - The current time, which decides which interviews have started
+///
+/// # Returns
+///
+/// * `Result<Option<Request>, ChaosError>` - The request, `None` when no role
+///   needs an interview, or not found when `replaces` isn't one of the
+///   application's confirmed bookings
+pub fn to_request(
+    settings: &InterviewSettings,
+    application: &InterviewApplication,
+    replaces: Option<i64>,
+    now: DateTime<Utc>,
+) -> Result<Option<Request>, ChaosError> {
+    let mut roles: Vec<&AppliedRole> = application.roles.iter().collect();
+    roles.sort_by_key(|role| (Reverse(role.preference_percentage), role.campaign_role_id));
+
+    let confirmed: Vec<&InterviewBooking> = application
+        .bookings
+        .iter()
+        .filter(|booking| booking.state == BookingState::Confirmed)
+        .collect();
+    if replaces.is_some_and(|id| confirmed.iter().all(|booking| booking.id != id)) {
+        return Err(ChaosError::NotFound);
+    }
+
+    // The main interview covers the most preferred role of any interview. With
+    // none booked yet, the one being asked for will be it.
+    let main = confirmed.iter().min_by_key(|booking| {
+        roles
+            .iter()
+            .position(|role| booking.campaign_role_ids.contains(&role.campaign_role_id))
+            .unwrap_or(usize::MAX)
+    });
+    let is_main = main.map(|booking| booking.id) == replaces;
+
+    // Moving the main interview may take over ports from upcoming follow-ups,
+    // but never from one that has started: nobody is interviewed twice.
+    let covered_elsewhere = |role: &AppliedRole| {
+        confirmed
+            .iter()
+            .filter(|booking| Some(booking.id) != replaces)
+            .filter(|booking| !is_main || booking.time.starts_at <= now)
+            .any(|booking| booking.campaign_role_ids.contains(&role.campaign_role_id))
+    };
+    let groups_by_preference: Vec<i64> = roles
+        .iter()
+        .filter(|role| matches!(role.status, ApplicationStatus::Interview))
+        .filter(|role| !covered_elsewhere(role))
+        .map(|role| role.campaign_role_id)
+        .collect();
+    if groups_by_preference.is_empty() {
+        return Ok(None);
+    }
+
+    let meeting_minutes = if is_main {
+        None
+    } else {
+        Some(convert(settings.followup_minutes, "follow-up length")?)
+    };
+    Ok(Some(Request {
+        id: application.application_id,
+        groups_by_preference,
+        busy: application
+            .bookings
+            .iter()
+            .map(|booking| to_interval(&booking.time))
+            .collect(),
+        meeting_minutes,
+    }))
+}
+
+/// Translates a panel the scheduler picked back into users and campaign roles.
+///
+/// # Arguments
+///
+/// * `panel` - The scheduler's panel
+///
+/// # Returns
+///
+/// * `InterviewPanel` - The interviewers and the campaign roles covered
+pub fn from_panel(panel: Panel) -> InterviewPanel {
+    InterviewPanel {
+        seats: panel
+            .members
+            .into_iter()
+            .map(|member| PanelSeat {
+                user_id: member.person_id,
+                campaign_role_id: member.group_id,
+            })
+            .collect(),
+        campaign_role_ids: panel.groups_covered,
+    }
+}
+
+/// Translates a director, with their hours and bookings, into a person.
+fn to_person(director: &InterviewDirector) -> Result<Person, ChaosError> {
+    let rules = director
+        .rules
+        .iter()
+        .map(|rule| {
+            let (start_minute, end_minute) = to_minutes(&rule.hours)?;
+            Ok(WeeklyRule {
+                weekday: to_weekday(rule.weekday)?,
+                start_minute,
+                end_minute,
+            })
+        })
+        .collect::<Result<_, ChaosError>>()?;
+    let overrides = director
+        .overrides
+        .iter()
+        .map(|day| {
+            Ok(DateOverride {
+                date: day.date,
+                ranges: day
+                    .ranges
+                    .iter()
+                    .map(to_minutes)
+                    .collect::<Result<_, _>>()?,
+            })
+        })
+        .collect::<Result<_, ChaosError>>()?;
+    Ok(Person {
+        id: director.user_id,
+        rules,
+        overrides,
+        booked: director.booked.iter().map(to_interval).collect(),
+        load: convert(director.booked.len(), "number of bookings")?,
+    })
+}
+
+/// Translates a campaign role and its directors into a group.
+fn to_group(role: &InterviewRole) -> Group {
+    Group {
+        id: role.campaign_role_id,
+        members: role.director_ids.clone(),
+        need: match role.directors_attend {
+            DirectorsAttend::One => Need::One,
+            DirectorsAttend::All => Need::All,
+        },
+    }
+}
+
+/// Translates a span of time.
+fn to_interval(time: &TimeRange) -> Interval {
+    Interval::new(time.starts_at, time.ends_at)
+}
+
+/// Translates a range of a day into the scheduler's `(start, end)` minutes.
+fn to_minutes(range: &MinuteRange) -> Result<(u16, u16), ChaosError> {
+    Ok((
+        convert(range.start_minute, "availability start")?,
+        convert(range.end_minute, "availability end")?,
+    ))
+}
+
+/// Translates a stored weekday, where 0 is Monday.
+fn to_weekday(weekday: i16) -> Result<Weekday, ChaosError> {
+    Weekday::try_from(convert::<_, u8>(weekday, "weekday")?).map_err(|_| out_of_range("weekday"))
+}
+
+/// Converts a number to the scheduler's type; `name` says which one is wrong
+/// when it doesn't fit.
+fn convert<S, T: TryFrom<S>>(value: S, name: &str) -> Result<T, ChaosError> {
+    T::try_from(value).map_err(|_| out_of_range(name))
+}
+
+/// The bad request for a value outside its allowed range.
+fn out_of_range(name: &str) -> ChaosError {
+    ChaosError::BadRequestWithMessage(format!("Invalid {name}"))
+}
+
+/// The bad request that lists every required setting `settings` lacks.
+fn missing_settings(settings: &InterviewSettings) -> ChaosError {
+    let missing: Vec<&str> = [
+        (
+            settings.period_starts_at.is_none(),
+            "interview period start",
+        ),
+        (settings.period_ends_at.is_none(), "interview period end"),
+        (settings.timezone.is_none(), "time zone"),
+        (settings.duration_minutes.is_none(), "interview length"),
+    ]
+    .into_iter()
+    .filter_map(|(is_missing, name)| is_missing.then_some(name))
+    .collect();
+    ChaosError::BadRequestWithMessage(format!(
+        "Interview settings are incomplete, missing: {}",
+        missing.join(", ")
+    ))
+}

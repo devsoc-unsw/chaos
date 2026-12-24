@@ -1,0 +1,181 @@
+//! Interview scheduling state for the Chaos application.
+//!
+//! These are the plain facts scheduling works from: a campaign's interview
+//! settings, its roles and their directors, and one applicant's roles and
+//! bookings. `service::interview_scheduling` translates them for the
+//! `scheduler` crate.
+
+// The server binary has no caller until the interview endpoints exist; remove
+// this once it does.
+#![allow(dead_code)]
+
+use crate::models::application::ApplicationStatus;
+use chrono::{DateTime, NaiveDate, Utc};
+
+/// Everything about a campaign that scheduling its interviews needs.
+#[derive(Clone, Debug)]
+pub struct InterviewState {
+    /// The campaign's interview settings.
+    pub settings: InterviewSettings,
+    /// Every role of the campaign.
+    pub roles: Vec<InterviewRole>,
+    /// Every director of those roles, once each.
+    pub directors: Vec<InterviewDirector>,
+}
+
+/// A campaign's interview settings. The optional ones start unset, and
+/// interviews cannot be scheduled until an admin fills in all but
+/// `max_roles_per_interview`.
+#[derive(Clone, Debug)]
+pub struct InterviewSettings {
+    /// When the interview period begins.
+    pub period_starts_at: Option<DateTime<Utc>>,
+    /// When the interview period ends.
+    pub period_ends_at: Option<DateTime<Utc>>,
+    /// IANA name of the zone availability is written in, e.g.
+    /// `Australia/Sydney`.
+    pub timezone: Option<String>,
+    /// Length of an interview, in minutes.
+    pub duration_minutes: Option<i32>,
+    /// Length of a follow-up interview, in minutes.
+    pub followup_minutes: i32,
+    /// Most roles one interview may cover; `None` means no cap.
+    pub max_roles_per_interview: Option<i32>,
+    /// Fewest times to offer an applicant, when that many exist.
+    pub min_times_offered: i32,
+}
+
+/// Whether one or every director of a role must attend its interviews.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DirectorsAttend {
+    /// One free director is enough; the others join if they are free.
+    One,
+    /// Every director always attends.
+    All,
+}
+
+/// A campaign role, as far as interviews are concerned.
+#[derive(Clone, Debug)]
+pub struct InterviewRole {
+    /// The ID of the campaign role.
+    pub campaign_role_id: i64,
+    /// How many of its directors must attend.
+    pub directors_attend: DirectorsAttend,
+    /// User IDs of its directors.
+    pub director_ids: Vec<i64>,
+}
+
+/// A director's availability in the campaign, and when they are booked.
+#[derive(Clone, Debug)]
+pub struct InterviewDirector {
+    /// The director's user ID.
+    pub user_id: i64,
+    /// Weekly hours.
+    pub rules: Vec<AvailabilityRule>,
+    /// Dates that replace the weekly hours.
+    pub overrides: Vec<AvailabilityOverride>,
+    /// Interviews and live holds they are on, in any campaign.
+    pub booked: Vec<TimeRange>,
+}
+
+/// A weekly range of availability, in the campaign's time zone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AvailabilityRule {
+    /// Day of the week: 0 = Monday to 6 = Sunday.
+    pub weekday: i16,
+    /// Hours available on that day.
+    pub hours: MinuteRange,
+}
+
+/// Availability for one date, replacing that day's weekly hours.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AvailabilityOverride {
+    /// The date, in the campaign's time zone.
+    pub date: NaiveDate,
+    /// Hours available on that date; empty means unavailable all day.
+    pub ranges: Vec<MinuteRange>,
+}
+
+/// A range of a day, in minutes since local midnight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MinuteRange {
+    /// First minute in the range.
+    pub start_minute: i16,
+    /// First minute after the range.
+    pub end_minute: i16,
+}
+
+/// A span of time, from `starts_at` up to but not including `ends_at`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TimeRange {
+    /// When it starts.
+    pub starts_at: DateTime<Utc>,
+    /// When it ends.
+    pub ends_at: DateTime<Utc>,
+}
+
+/// One application's roles and interviews.
+#[derive(Clone, Debug)]
+pub struct InterviewApplication {
+    /// The ID of the application.
+    pub application_id: i64,
+    /// Every role applied for.
+    pub roles: Vec<AppliedRole>,
+    /// The applicant's confirmed interviews and live hold.
+    pub bookings: Vec<InterviewBooking>,
+}
+
+/// A role an applicant applied for.
+#[derive(Clone, Debug)]
+pub struct AppliedRole {
+    /// The ID of the campaign role.
+    pub campaign_role_id: i64,
+    /// Share of the applicant's preference; higher is preferred.
+    pub preference_percentage: i32,
+    /// The applicant's status for this role.
+    pub status: ApplicationStatus,
+}
+
+/// An applicant's interview, or their hold on a time.
+#[derive(Clone, Debug)]
+pub struct InterviewBooking {
+    /// The ID of the booking.
+    pub id: i64,
+    /// When the interview happens.
+    pub time: TimeRange,
+    /// Whether it is held or confirmed.
+    pub state: BookingState,
+    /// IDs of the campaign roles it covers.
+    pub campaign_role_ids: Vec<i64>,
+}
+
+/// Whether a booking is a temporary hold or a confirmed interview.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BookingState {
+    /// Kept for the applicant until it expires, like a cinema seat.
+    Held {
+        /// When the hold lapses.
+        expires_at: DateTime<Utc>,
+    },
+    /// The interview is booked.
+    Confirmed,
+}
+
+/// Who interviews an applicant, and for which roles.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InterviewPanel {
+    /// The interviewers, once each.
+    pub seats: Vec<PanelSeat>,
+    /// IDs of the campaign roles the interview covers. Listed separately
+    /// because a director of two covered roles has only one seat.
+    pub campaign_role_ids: Vec<i64>,
+}
+
+/// One interviewer on a panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PanelSeat {
+    /// The interviewer's user ID.
+    pub user_id: i64,
+    /// The ID of the campaign role they sit for.
+    pub campaign_role_id: i64,
+}
