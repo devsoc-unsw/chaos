@@ -5,73 +5,10 @@ mod common;
 
 use common::{
     assert_violation, count_rows, seed_application, seed_booking, seed_campaign, seed_director,
-    seed_role, seed_user, seed_weekly, Booking, CHECK_VIOLATION, EXCLUSION_VIOLATION,
-    FOREIGN_KEY_VIOLATION, UNIQUE_VIOLATION,
+    seed_role, seed_user, seed_weekly, Booking, Fixture, CHECK_VIOLATION, EXCLUSION_VIOLATION,
+    FOREIGN_KEY_VIOLATION, UNIQUE_VIOLATION, WED_10_00, WED_10_15, WED_10_30, WED_11_00,
 };
 use sqlx::PgPool;
-
-/// Wednesday 3 July 2030, in Sydney time.
-const WED_10_00: &str = "2030-07-03 10:00+10";
-const WED_10_15: &str = "2030-07-03 10:15+10";
-const WED_10_30: &str = "2030-07-03 10:30+10";
-const WED_11_00: &str = "2030-07-03 11:00+10";
-
-/// A campaign with one role, one director and one applicant for that role.
-struct Fixture {
-    campaign_id: i64,
-    role_id: i64,
-    director_id: i64,
-    application_id: i64,
-}
-
-impl Fixture {
-    async fn new(pool: &PgPool) -> Self {
-        let campaign_id = seed_campaign(pool).await;
-        let role_id = seed_role(pool, campaign_id, "Marketing").await;
-        let director_id = seed_director(pool, role_id).await;
-        let application_id = applicant(pool, campaign_id, role_id).await;
-        Self {
-            campaign_id,
-            role_id,
-            director_id,
-            application_id,
-        }
-    }
-
-    /// Another applicant for this fixture's role.
-    async fn another_application(&self, pool: &PgPool) -> i64 {
-        applicant(pool, self.campaign_id, self.role_id).await
-    }
-
-    /// A confirmed booking for `application_id` covering the role, interviewed
-    /// by `panel` (users of this fixture's role).
-    async fn book(
-        &self,
-        pool: &PgPool,
-        application_id: i64,
-        start: &str,
-        minutes: i32,
-        panel: &[i64],
-    ) -> Result<i64, sqlx::Error> {
-        let panel: Vec<(i64, i64)> = panel.iter().map(|&user| (user, self.role_id)).collect();
-        seed_booking(
-            pool,
-            application_id,
-            Booking::Confirmed,
-            start,
-            minutes,
-            &[self.role_id],
-            &panel,
-        )
-        .await
-    }
-}
-
-/// A new user's application to `role_id` only.
-async fn applicant(pool: &PgPool, campaign_id: i64, role_id: i64) -> i64 {
-    let user_id = seed_user(pool).await;
-    seed_application(pool, campaign_id, user_id, &[(role_id, 100)]).await
-}
 
 #[sqlx::test(migrations = "../migrations")]
 async fn directors_attend_defaults_to_one(pool: PgPool) {

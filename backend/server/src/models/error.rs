@@ -39,6 +39,10 @@ pub enum ChaosError {
     #[error("Not found")]
     NotFound,
 
+    /// The request clashes with the current state, with a message saying how
+    #[error("Conflict: {0}")]
+    Conflict(String),
+
     /// Application period has ended
     #[error("Application closed")]
     ApplicationClosed,
@@ -53,7 +57,7 @@ pub enum ChaosError {
 
     /// Database operation failed
     #[error("SQLx error")]
-    DatabaseError(#[from] sqlx::Error),
+    DatabaseError(#[source] sqlx::Error),
 
     #[error("Migration error")]
     MigrationError(#[from] sqlx::migrate::MigrateError),
@@ -109,6 +113,21 @@ pub enum ChaosError {
     InternalServerError,
 }
 
+/// SQLSTATE for a lock that wasn't free within `lock_timeout`.
+const LOCK_NOT_AVAILABLE: &str = "55P03";
+
+/// Giving up on a lock is a conflict the user can retry; every other database
+/// error is kept as it is.
+impl From<sqlx::Error> for ChaosError {
+    fn from(error: sqlx::Error) -> Self {
+        let code = error.as_database_error().and_then(|error| error.code());
+        if code.as_deref() == Some(LOCK_NOT_AVAILABLE) {
+            return ChaosError::Conflict("Busy, please try again".to_string());
+        }
+        ChaosError::DatabaseError(error)
+    }
+}
+
 impl ChaosError {
     pub fn print(&self) {
         match &self {
@@ -122,6 +141,7 @@ impl ChaosError {
             | ChaosError::CampaignOpen
             | ChaosError::InternalServerError => println!("{:?}", self),
             ChaosError::BadRequestWithMessage(e) => println!("Bad Request: {}", e),
+            ChaosError::Conflict(e) => println!("Conflict: {}", e),
             ChaosError::InternalServerErrorWithMessage(e) => {
                 println!("Internal server error: {}", e)
             } // TODO: Handle error message internally and only send vague message
@@ -166,6 +186,7 @@ impl IntoResponse for ChaosError {
                 AppMessage::BadRequestMessage(msg).into_response()
             }
             ChaosError::NotFound => AppMessage::NotFoundMessage("Not found").into_response(),
+            ChaosError::Conflict(msg) => AppMessage::ConflictMessage(msg).into_response(),
             ChaosError::ApplicationClosed => {
                 AppMessage::BadRequestMessage("Application closed").into_response()
             }

@@ -43,6 +43,7 @@ pub enum AppMessage<T: Serialize> {
     OkMessage(T),
     BadRequestMessage(T),
     NotFoundMessage(T),
+    ConflictMessage(T),
     ErrorMessage(T),
     NotLoggedInMessage(T),
     UnauthorizedMessage(T),
@@ -71,6 +72,11 @@ impl<T: Serialize> IntoResponse for AppMessage<T> {
                 .into_response(),
             Self::NotFoundMessage(value) => (
                 StatusCode::NOT_FOUND,
+                Json(ErrorMessageWrapper { error: value }),
+            )
+                .into_response(),
+            Self::ConflictMessage(value) => (
+                StatusCode::CONFLICT,
                 Json(ErrorMessageWrapper { error: value }),
             )
                 .into_response(),

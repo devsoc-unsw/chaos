@@ -3,7 +3,8 @@
 //! These are the plain facts scheduling works from: a campaign's interview
 //! settings, its roles and their directors, and one applicant's roles and
 //! bookings. `service::interview_scheduling` translates them for the
-//! `scheduler` crate.
+//! `scheduler` crate. `service::interview` loads them, which is why most can be
+//! read from JSON: the names here are the keys its query builds.
 
 // The server binary has no caller until the interview endpoints exist; remove
 // this once it does.
@@ -11,6 +12,7 @@
 
 use crate::models::application::ApplicationStatus;
 use chrono::{DateTime, NaiveDate, Utc};
+use serde::Deserialize;
 
 /// Everything about a campaign that scheduling its interviews needs.
 #[derive(Clone, Debug)]
@@ -46,7 +48,8 @@ pub struct InterviewSettings {
 }
 
 /// Whether one or every director of a role must attend its interviews.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DirectorsAttend {
     /// One free director is enough; the others join if they are free.
     One,
@@ -55,7 +58,7 @@ pub enum DirectorsAttend {
 }
 
 /// A campaign role, as far as interviews are concerned.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct InterviewRole {
     /// The ID of the campaign role.
     pub campaign_role_id: i64,
@@ -66,7 +69,7 @@ pub struct InterviewRole {
 }
 
 /// A director's availability in the campaign, and when they are booked.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct InterviewDirector {
     /// The director's user ID.
     pub user_id: i64,
@@ -79,7 +82,7 @@ pub struct InterviewDirector {
 }
 
 /// A weekly range of availability, in the campaign's time zone.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct AvailabilityRule {
     /// Day of the week: 0 = Monday to 6 = Sunday.
     pub weekday: i16,
@@ -88,7 +91,7 @@ pub struct AvailabilityRule {
 }
 
 /// Availability for one date, replacing that day's weekly hours.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct AvailabilityOverride {
     /// The date, in the campaign's time zone.
     pub date: NaiveDate,
@@ -97,7 +100,7 @@ pub struct AvailabilityOverride {
 }
 
 /// A range of a day, in minutes since local midnight.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 pub struct MinuteRange {
     /// First minute in the range.
     pub start_minute: i16,
@@ -106,7 +109,7 @@ pub struct MinuteRange {
 }
 
 /// A span of time, from `starts_at` up to but not including `ends_at`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 pub struct TimeRange {
     /// When it starts.
     pub starts_at: DateTime<Utc>,
@@ -115,7 +118,7 @@ pub struct TimeRange {
 }
 
 /// One application's roles and interviews.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct InterviewApplication {
     /// The ID of the application.
     pub application_id: i64,
@@ -126,7 +129,7 @@ pub struct InterviewApplication {
 }
 
 /// A role an applicant applied for.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct AppliedRole {
     /// The ID of the campaign role.
     pub campaign_role_id: i64,
@@ -137,7 +140,7 @@ pub struct AppliedRole {
 }
 
 /// An applicant's interview, or their hold on a time.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct InterviewBooking {
     /// The ID of the booking.
     pub id: i64,
@@ -150,7 +153,8 @@ pub struct InterviewBooking {
 }
 
 /// Whether a booking is a temporary hold or a confirmed interview.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum BookingState {
     /// Kept for the applicant until it expires, like a cinema seat.
     Held {

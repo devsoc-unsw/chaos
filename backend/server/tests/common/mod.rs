@@ -127,13 +127,18 @@ pub async fn seed_application(
 /// Returns the user id.
 pub async fn seed_director(pool: &PgPool, campaign_role_id: i64) -> i64 {
     let user_id = seed_user(pool).await;
+    make_director(pool, campaign_role_id, user_id).await;
+    user_id
+}
+
+/// Makes an existing user a director of `campaign_role_id`.
+pub async fn make_director(pool: &PgPool, campaign_role_id: i64, user_id: i64) {
     sqlx::query("INSERT INTO campaign_role_directors (campaign_role_id, user_id) VALUES ($1, $2)")
         .bind(campaign_role_id)
         .bind(user_id)
         .execute(pool)
         .await
-        .expect("seed_director");
-    user_id
+        .expect("make_director");
 }
 
 /// Inserts one weekly availability rule. `weekday` is 0 = Monday; minutes are
@@ -236,6 +241,117 @@ pub async fn seed_booking(
     }
     tx.commit().await?;
     Ok(id)
+}
+
+/// Wednesday 3 July 2030, in Sydney time.
+pub const WED_10_00: &str = "2030-07-03 10:00+10";
+pub const WED_10_15: &str = "2030-07-03 10:15+10";
+pub const WED_10_30: &str = "2030-07-03 10:30+10";
+pub const WED_11_00: &str = "2030-07-03 11:00+10";
+pub const WED_12_00: &str = "2030-07-03 12:00+10";
+
+/// A campaign with one role, one director and one applicant for that role.
+pub struct Fixture {
+    pub campaign_id: i64,
+    pub role_id: i64,
+    pub director_id: i64,
+    pub application_id: i64,
+}
+
+impl Fixture {
+    pub async fn new(pool: &PgPool) -> Self {
+        let campaign_id = seed_campaign(pool).await;
+        let role_id = seed_role(pool, campaign_id, "Marketing").await;
+        let director_id = seed_director(pool, role_id).await;
+        let application_id = applicant(pool, campaign_id, role_id).await;
+        Self {
+            campaign_id,
+            role_id,
+            director_id,
+            application_id,
+        }
+    }
+
+    /// Another applicant for this fixture's role.
+    pub async fn another_application(&self, pool: &PgPool) -> i64 {
+        applicant(pool, self.campaign_id, self.role_id).await
+    }
+
+    /// A confirmed booking for `application_id` covering the role, interviewed
+    /// by `panel` (users of this fixture's role).
+    pub async fn book(
+        &self,
+        pool: &PgPool,
+        application_id: i64,
+        start: &str,
+        minutes: i32,
+        panel: &[i64],
+    ) -> Result<i64, sqlx::Error> {
+        self.seed(
+            pool,
+            application_id,
+            Booking::Confirmed,
+            start,
+            minutes,
+            panel,
+        )
+        .await
+    }
+
+    /// Like [`Fixture::book`], but a hold.
+    pub async fn hold(
+        &self,
+        pool: &PgPool,
+        application_id: i64,
+        start: &str,
+        minutes: i32,
+        panel: &[i64],
+    ) -> Result<i64, sqlx::Error> {
+        self.seed(pool, application_id, Booking::Held, start, minutes, panel)
+            .await
+    }
+
+    /// Inserts the booking for [`Fixture::book`] and [`Fixture::hold`].
+    async fn seed(
+        &self,
+        pool: &PgPool,
+        application_id: i64,
+        status: Booking,
+        start: &str,
+        minutes: i32,
+        panel: &[i64],
+    ) -> Result<i64, sqlx::Error> {
+        let panel: Vec<(i64, i64)> = panel.iter().map(|&user| (user, self.role_id)).collect();
+        seed_booking(
+            pool,
+            application_id,
+            status,
+            start,
+            minutes,
+            &[self.role_id],
+            &panel,
+        )
+        .await
+    }
+}
+
+/// A new user's application to `campaign_role_id` only.
+pub async fn applicant(pool: &PgPool, campaign_id: i64, campaign_role_id: i64) -> i64 {
+    let user_id = seed_user(pool).await;
+    seed_application(pool, campaign_id, user_id, &[(campaign_role_id, 100)]).await
+}
+
+/// Makes the hold `booking_id` expire a minute ago.
+pub async fn expire_hold(pool: &PgPool, booking_id: i64) {
+    let expired = sqlx::query(
+        "UPDATE interview_bookings SET hold_expires_at = now() - interval '1 minute'
+         WHERE id = $1 AND status = 'held'",
+    )
+    .bind(booking_id)
+    .execute(pool)
+    .await
+    .expect("expire_hold");
+    assert_eq!(expired.rows_affected(), 1, "expire_hold: not a hold");
 }
 
 /// Returns the number of rows in `table`. Test code passes only literal

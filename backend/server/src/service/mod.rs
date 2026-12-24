@@ -9,6 +9,7 @@
 //! - `campaign`: Handles campaign-related operations
 //! - `comment`: Handles comment-related operations
 //! - `email_template`: Manages email template operations
+//! - `interview`: Loads interview state and locks a campaign's bookings and availability
 //! - `interview_scheduling`: Translates interview data to and from the `scheduler` crate
 //! - `jwt`: Handles JWT token generation and validation
 //! - `oauth2`: Manages OAuth2 authentication flow
@@ -23,6 +24,7 @@ pub mod auth;
 pub mod campaign;
 pub mod comment;
 pub mod email_template;
+pub mod interview;
 pub mod interview_scheduling;
 pub mod jwt;
 pub mod oauth2;
