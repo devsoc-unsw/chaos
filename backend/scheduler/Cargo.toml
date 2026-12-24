@@ -7,3 +7,7 @@ description = "Generic interview scheduling: offerable windows, panels and edit 
 # Keep this crate free of I/O. Allowed dependencies: chrono, chrono-tz, serde,
 # thiserror. Never sqlx, axum, tonic, tokio or the server crate.
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
+chrono-tz = { version = "0.10", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
