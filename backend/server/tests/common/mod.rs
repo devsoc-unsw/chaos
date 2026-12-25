@@ -5,8 +5,12 @@
 
 #![allow(dead_code)]
 
+use chrono::{DateTime, Utc};
+use server::models::interview::BookingChoice;
+use snowflake::SnowflakeIdGenerator;
 use sqlx::PgPool;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::Duration;
 
 /// Source of unique ids for fixture rows. Starts high so ids are clearly
 /// fixture ids, and is shared across tests, which is harmless because each
@@ -352,6 +356,115 @@ pub async fn expire_hold(pool: &PgPool, booking_id: i64) {
     .await
     .expect("expire_hold");
     assert_eq!(expired.rows_affected(), 1, "expire_hold: not a hold");
+}
+
+/// Wednesday, counting from Monday.
+pub const WEDNESDAY: i16 = 2;
+
+/// Parses one of the shared test times.
+pub fn at(time: &str) -> DateTime<Utc> {
+    DateTime::parse_from_str(&format!("{time}00"), "%Y-%m-%d %H:%M%z")
+        .unwrap()
+        .to_utc()
+}
+
+/// A new booking's choice.
+pub fn choice(start: &str, role_ids: &[i64]) -> BookingChoice {
+    BookingChoice {
+        start: at(start),
+        role_ids: role_ids.to_vec(),
+        replaces_booking_id: None,
+    }
+}
+
+/// An id generator no other task in this test binary shares ids with.
+pub fn ids() -> SnowflakeIdGenerator {
+    let machine = i32::try_from(next_id()).unwrap();
+    SnowflakeIdGenerator::new(machine / 32 % 32, machine % 32)
+}
+
+/// Marks every port of every application as being in Interview.
+pub async fn invite_everyone(pool: &PgPool) {
+    sqlx::query("UPDATE application_roles SET role_status = 'Interview'")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+/// Interviews of 30 minutes, follow-ups of 15, in the first week of July 2030.
+/// The one director, for Marketing, is free on Wednesday from 10:00 to 12:00.
+pub async fn open_campaign(pool: &PgPool) -> Fixture {
+    let f = Fixture::new(pool).await;
+    sqlx::query(
+        "UPDATE campaigns SET
+           interview_period_starts_at = '2030-07-01 00:00+10',
+           interview_period_ends_at = '2030-07-08 00:00+10',
+           interview_timezone = 'Australia/Sydney',
+           interview_duration_minutes = 30
+         WHERE id = $1",
+    )
+    .bind(f.campaign_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    seed_weekly(pool, f.campaign_id, f.director_id, WEDNESDAY, 600, 720)
+        .await
+        .unwrap();
+    invite_everyone(pool).await;
+    f
+}
+
+/// Another applicant for Marketing, also invited.
+pub async fn another_applicant(pool: &PgPool, f: &Fixture) -> i64 {
+    let application_id = f.another_application(pool).await;
+    invite_everyone(pool).await;
+    application_id
+}
+
+/// Every booking of the application: `(id, status, start)`, earliest first.
+pub async fn bookings(pool: &PgPool, application_id: i64) -> Vec<(i64, String, DateTime<Utc>)> {
+    sqlx::query_as(
+        "SELECT id, status, lower(during) FROM interview_bookings
+         WHERE application_id = $1 ORDER BY during",
+    )
+    .bind(application_id)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// A booking's `(user_id, campaign_role_id)` seats, by user id.
+pub async fn panel(pool: &PgPool, booking_id: i64) -> Vec<(i64, i64)> {
+    sqlx::query_as(
+        "SELECT user_id, campaign_role_id FROM interview_booking_panel
+         WHERE booking_id = $1 ORDER BY user_id",
+    )
+    .bind(booking_id)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// Waits until some transaction in this database is waiting for a lock.
+pub async fn wait_until_blocked(pool: &PgPool) {
+    let blocked = async {
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                 WHERE datname = current_database() AND wait_event_type = 'Lock')",
+            )
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            if waiting {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(4), blocked)
+        .await
+        .expect("a transaction waits for a lock");
 }
 
 /// Returns the number of rows in `table`. Test code passes only literal

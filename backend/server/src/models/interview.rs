@@ -187,7 +187,7 @@ pub struct InterviewPanel {
 }
 
 /// One interviewer on a panel.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
 pub struct PanelSeat {
     /// The interviewer's user ID.
     pub user_id: i64,
@@ -226,4 +226,74 @@ pub enum ConfirmOutcome {
     Confirmed(InterviewBooking),
     /// The time can't be booked as chosen any more, and nothing was changed.
     Taken,
+}
+
+/// A director's new hours in a campaign, replacing all of their old ones.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AvailabilityEdit {
+    /// Weekly hours.
+    pub rules: Vec<AvailabilityRule>,
+    /// Dates that replace the weekly hours.
+    pub overrides: Vec<AvailabilityOverride>,
+    /// The token of the plan the director agreed to, if they were shown one.
+    pub plan_token: Option<String>,
+}
+
+/// An upcoming interview or live hold, as its interviewers see it.
+#[derive(Clone, Debug)]
+pub struct PanelBooking {
+    /// The booking, with its roles in the applicant's order of preference.
+    pub booking: InterviewBooking,
+    /// Its interviewers.
+    pub seats: Vec<PanelSeat>,
+    /// The ID of the application it is for.
+    pub application_id: i64,
+    /// The applicant's name.
+    pub applicant_name: String,
+    /// The applicant's email address.
+    pub applicant_email: String,
+    /// Name of the campaign it is in.
+    pub campaign_name: String,
+}
+
+/// What new hours do to an interview the director can't attend any more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EditEffect {
+    /// Someone else takes the director's place, in this seat.
+    Swap(PanelSeat),
+    /// The director leaves, and the rest of the panel is enough.
+    Leave,
+    /// Nobody can take over: it is cancelled and the applicant picks a new time.
+    Rebook,
+    /// It was only a hold, which is released.
+    ReleaseHold,
+}
+
+/// An interview affected by a director's new hours.
+#[derive(Clone, Debug)]
+pub struct InterviewChange {
+    /// The interview, as it is before the change.
+    pub interview: PanelBooking,
+    /// What happens to it.
+    pub effect: EditEffect,
+}
+
+/// What saving a director's new hours would do to confirmed interviews.
+#[derive(Clone, Debug)]
+pub struct AvailabilityPlan {
+    /// The interviews affected, earliest first. Released holds aren't listed.
+    pub changes: Vec<InterviewChange>,
+    /// Identifies these changes. Sending it back agrees to them.
+    pub token: String,
+}
+
+/// What came of asking to save a director's hours.
+#[derive(Clone, Debug)]
+#[must_use]
+pub enum AvailabilityOutcome {
+    /// The hours are saved.
+    Saved,
+    /// Interviews are affected in a way the director hasn't agreed to, and
+    /// nothing was changed.
+    NeedsConfirmation(AvailabilityPlan),
 }

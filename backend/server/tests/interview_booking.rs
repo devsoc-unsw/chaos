@@ -7,9 +7,10 @@ mod common;
 
 use chrono::{DateTime, DurationRound, TimeDelta, Utc};
 use common::{
-    count_rows, expire_hold, make_director, next_id, seed_application, seed_booking, seed_director,
-    seed_role, seed_user, seed_weekly, Booking, Fixture, WED_10_00, WED_10_15, WED_10_30,
-    WED_11_00, WED_12_00,
+    another_applicant, at, bookings, choice, count_rows, expire_hold, ids, invite_everyone,
+    make_director, open_campaign, panel, seed_application, seed_booking, seed_director, seed_role,
+    seed_user, seed_weekly, wait_until_blocked, Booking, Fixture, WEDNESDAY, WED_10_00, WED_10_15,
+    WED_10_30, WED_11_00, WED_12_00,
 };
 use scheduler::{offerable_windows, Window};
 use server::models::error::ChaosError;
@@ -18,29 +19,8 @@ use server::service::interview::{
     cancel, confirm, hold, load_interview_state, release, uncover_ports, with_campaign_lock,
 };
 use server::service::interview_scheduling::{to_pool, to_request};
-use snowflake::SnowflakeIdGenerator;
 use sqlx::PgPool;
-use std::time::Duration;
 use tokio::task::JoinSet;
-
-/// Wednesday, counting from Monday.
-const WEDNESDAY: i16 = 2;
-
-/// Parses one of the shared test times.
-fn at(time: &str) -> DateTime<Utc> {
-    DateTime::parse_from_str(&format!("{time}00"), "%Y-%m-%d %H:%M%z")
-        .unwrap()
-        .to_utc()
-}
-
-/// A new booking's choice.
-fn choice(start: &str, role_ids: &[i64]) -> BookingChoice {
-    BookingChoice {
-        start: at(start),
-        role_ids: role_ids.to_vec(),
-        replaces_booking_id: None,
-    }
-}
 
 /// The choice that moves `booking_id`.
 fn moving(booking_id: i64, start: &str, role_ids: &[i64]) -> BookingChoice {
@@ -48,50 +28,6 @@ fn moving(booking_id: i64, start: &str, role_ids: &[i64]) -> BookingChoice {
         replaces_booking_id: Some(booking_id),
         ..choice(start, role_ids)
     }
-}
-
-/// An id generator no other task in this test binary shares ids with.
-fn ids() -> SnowflakeIdGenerator {
-    let machine = i32::try_from(next_id()).unwrap();
-    SnowflakeIdGenerator::new(machine / 32 % 32, machine % 32)
-}
-
-/// Marks every port of every application as being in Interview.
-async fn invite_everyone(pool: &PgPool) {
-    sqlx::query("UPDATE application_roles SET role_status = 'Interview'")
-        .execute(pool)
-        .await
-        .unwrap();
-}
-
-/// Interviews of 30 minutes, follow-ups of 15, in the first week of July 2030.
-/// The one director, for Marketing, is free on Wednesday from 10:00 to 12:00.
-async fn open_campaign(pool: &PgPool) -> Fixture {
-    let f = Fixture::new(pool).await;
-    sqlx::query(
-        "UPDATE campaigns SET
-           interview_period_starts_at = '2030-07-01 00:00+10',
-           interview_period_ends_at = '2030-07-08 00:00+10',
-           interview_timezone = 'Australia/Sydney',
-           interview_duration_minutes = 30
-         WHERE id = $1",
-    )
-    .bind(f.campaign_id)
-    .execute(pool)
-    .await
-    .unwrap();
-    seed_weekly(pool, f.campaign_id, f.director_id, WEDNESDAY, 600, 720)
-        .await
-        .unwrap();
-    invite_everyone(pool).await;
-    f
-}
-
-/// Another applicant for Marketing, also invited.
-async fn another_applicant(pool: &PgPool, f: &Fixture) -> i64 {
-    let application_id = f.another_application(pool).await;
-    invite_everyone(pool).await;
-    application_id
 }
 
 /// An open campaign with a second port. Its director is free from 10:00 to
@@ -217,18 +153,6 @@ async fn offered(pool: &PgPool, f: &Fixture, application_id: i64) -> Vec<Window>
     offerable_windows(&campaign, &request).unwrap().windows
 }
 
-/// Every booking of the application: `(id, status, start)`, earliest first.
-async fn bookings(pool: &PgPool, application_id: i64) -> Vec<(i64, String, DateTime<Utc>)> {
-    sqlx::query_as(
-        "SELECT id, status, lower(during) FROM interview_bookings
-         WHERE application_id = $1 ORDER BY during",
-    )
-    .bind(application_id)
-    .fetch_all(pool)
-    .await
-    .unwrap()
-}
-
 /// The ports a booking covers, with each one's status, by role id.
 async fn ports(pool: &PgPool, booking_id: i64) -> Vec<(i64, String)> {
     sqlx::query_as(
@@ -239,40 +163,6 @@ async fn ports(pool: &PgPool, booking_id: i64) -> Vec<(i64, String)> {
     .fetch_all(pool)
     .await
     .unwrap()
-}
-
-/// A booking's `(user_id, campaign_role_id)` seats, by user id.
-async fn panel(pool: &PgPool, booking_id: i64) -> Vec<(i64, i64)> {
-    sqlx::query_as(
-        "SELECT user_id, campaign_role_id FROM interview_booking_panel
-         WHERE booking_id = $1 ORDER BY user_id",
-    )
-    .bind(booking_id)
-    .fetch_all(pool)
-    .await
-    .unwrap()
-}
-
-/// Waits until some transaction in this database is waiting for a lock.
-async fn wait_until_blocked(pool: &PgPool) {
-    let blocked = async {
-        loop {
-            let waiting: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
-                 WHERE datname = current_database() AND wait_event_type = 'Lock')",
-            )
-            .fetch_one(pool)
-            .await
-            .unwrap();
-            if waiting {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(4), blocked)
-        .await
-        .expect("a transaction waits for a lock");
 }
 
 /// Rejects everyone for Events, without touching their bookings.
@@ -753,6 +643,65 @@ async fn reschedule_swaps_atomically(pool: PgPool) {
     assert_eq!(
         bookings(&pool, f.application_id).await,
         [(new.id, "confirmed".into(), at(WED_11_00))]
+    );
+}
+
+/// As when a director's new hours cancel the interview while the applicant is
+/// moving it. Without a hold there is nothing left to book or to move.
+#[sqlx::test(migrations = "../migrations")]
+async fn confirm_books_the_held_time_when_the_old_interview_is_gone(pool: PgPool) {
+    let f = open_campaign(&pool).await;
+    let old = book(&pool, f.application_id, &choice(WED_10_00, &[f.role_id])).await;
+    let picked = moving(old, WED_11_00, &[f.role_id]);
+    let hold = held(try_hold(&pool, f.application_id, &picked).await);
+    try_cancel(&pool, f.application_id, old).await.unwrap();
+
+    let elsewhere = moving(old, WED_10_30, &[f.role_id]);
+    let not_held = try_confirm(&pool, f.application_id, &elsewhere).await;
+    assert!(
+        matches!(not_held, Err(ChaosError::NotFound)),
+        "{not_held:?}"
+    );
+
+    let new = confirmed(try_confirm(&pool, f.application_id, &picked).await);
+    assert_eq!(new.id, hold.id);
+    assert_eq!(
+        bookings(&pool, f.application_id).await,
+        [(hold.id, "confirmed".into(), at(WED_11_00))]
+    );
+}
+
+/// The held time still takes Events over from its follow-up.
+#[sqlx::test(migrations = "../migrations")]
+async fn confirm_without_the_old_interview_drops_redundant_followup(pool: PgPool) {
+    let t = TwoPorts::new(&pool).await;
+    let main = book(&pool, t.alex, &choice(WED_11_00, &[t.f.role_id])).await;
+    book(&pool, t.alex, &choice(WED_12_00, &[t.events])).await;
+    let picked = moving(main, WED_10_00, &t.both());
+    held(try_hold(&pool, t.alex, &picked).await);
+    try_cancel(&pool, t.alex, main).await.unwrap();
+
+    let moved = confirmed(try_confirm(&pool, t.alex, &picked).await).id;
+
+    assert_eq!(
+        bookings(&pool, t.alex).await,
+        [(moved, "confirmed".into(), at(WED_10_00))]
+    );
+}
+
+#[sqlx::test(migrations = "../migrations")]
+async fn confirm_never_deletes_another_applicants_interview(pool: PgPool) {
+    let f = open_campaign(&pool).await;
+    let other = another_applicant(&pool, &f).await;
+    let theirs = book(&pool, other, &choice(WED_10_00, &[f.role_id])).await;
+    held(try_hold(&pool, f.application_id, &choice(WED_11_00, &[f.role_id])).await);
+
+    let picked = moving(theirs, WED_11_00, &[f.role_id]);
+    confirmed(try_confirm(&pool, f.application_id, &picked).await);
+
+    assert_eq!(
+        bookings(&pool, other).await,
+        [(theirs, "confirmed".into(), at(WED_10_00))]
     );
 }
 

@@ -12,17 +12,19 @@
 use crate::models::application::ApplicationStatus;
 use crate::models::error::ChaosError;
 use crate::models::interview::{
-    AppliedRole, BookingChoice, BookingState, DirectorsAttend, InterviewApplication,
-    InterviewBooking, InterviewDirector, InterviewPanel, InterviewRole, InterviewSettings,
-    InterviewState, MinuteRange, PanelSeat, TimeRange,
+    AppliedRole, AvailabilityEdit, AvailabilityOverride, AvailabilityRule, BookingChoice,
+    BookingState, DirectorsAttend, EditEffect, InterviewApplication, InterviewBooking,
+    InterviewChange, InterviewDirector, InterviewPanel, InterviewRole, InterviewSettings,
+    InterviewState, MinuteRange, PanelBooking, PanelSeat, TimeRange,
 };
 use chrono::{DateTime, DurationRound, TimeDelta, Utc, Weekday};
 use chrono_tz::Tz;
 use scheduler::{
-    Calendar, DateOverride, Group, Interval, InvalidInput, Need, Panel, Person, Pool, Request,
-    WeeklyRule, SLOT_MINUTES,
+    Calendar, DateOverride, EditOutcome, Group, Interval, InvalidInput, Meeting, Need, Panel,
+    PanelMember, Person, Pool, Request, WeeklyRule, SLOT_MINUTES,
 };
 use std::cmp::Reverse;
+use std::collections::HashMap;
 
 /// Input the scheduler refuses is a bad request, with the scheduler's reason.
 impl From<InvalidInput> for ChaosError {
@@ -54,9 +56,7 @@ pub fn to_pool(state: &InterviewState, from: DateTime<Utc>) -> Result<Option<Poo
     ) else {
         return Err(missing_settings(settings));
     };
-    let timezone: Tz = timezone.parse().map_err(|_| {
-        ChaosError::BadRequestWithMessage(format!("Unknown interview time zone: {timezone}"))
-    })?;
+    let timezone = parse_timezone(timezone)?;
 
     let slot = TimeDelta::minutes(SLOT_MINUTES.into());
     let start = starts_at
@@ -235,6 +235,127 @@ pub fn from_panel(panel: Panel) -> InterviewPanel {
     }
 }
 
+/// Works out what a director's new hours do to the interviews they are on.
+///
+/// # Arguments
+///
+/// * `state` - The campaign's settings, roles and directors, with the
+///   director's old hours
+/// * `user_id` - The director, who must be one of the campaign's
+/// * `edit` - Their new hours
+/// * `interviews` - The upcoming interviews and live holds they are on
+/// * `now` - The current time
+///
+/// # Returns
+///
+/// * `Result<Vec<InterviewChange>, ChaosError>` - The interviews outside the new
+///   hours and what happens to each, earliest first. A bad request when the
+///   hours or the campaign's settings are invalid
+pub fn plan_edit(
+    state: &InterviewState,
+    user_id: i64,
+    edit: &AvailabilityEdit,
+    interviews: Vec<PanelBooking>,
+    now: DateTime<Utc>,
+) -> Result<Vec<InterviewChange>, ChaosError> {
+    // The booking cutoff is for applicants; a director's seat can still be
+    // swapped after it.
+    let Some(pool) = to_pool(state, now)? else {
+        return Ok(Vec::new());
+    };
+    let rules = to_weekly_rules(&edit.rules)?;
+    let overrides = to_date_overrides(&edit.overrides)?;
+    let meetings: Vec<Meeting> = interviews.iter().map(to_meeting).collect();
+    let outcomes =
+        scheduler::plan_availability_edit(&pool, user_id, &rules, &overrides, &meetings)?;
+
+    let mut by_id: HashMap<i64, PanelBooking> = interviews
+        .into_iter()
+        .map(|interview| (interview.booking.id, interview))
+        .collect();
+    Ok(outcomes
+        .into_iter()
+        .filter_map(|outcome| {
+            let (id, effect) = from_outcome(outcome);
+            let interview = by_id.remove(&id)?;
+            Some(InterviewChange { interview, effect })
+        })
+        .collect())
+}
+
+/// Writes a time out for people to read, in the campaign's time zone, which is
+/// named.
+///
+/// # Arguments
+///
+/// * `settings` - The campaign's interview settings
+/// * `time` - The time to write out
+///
+/// # Returns
+///
+/// * `Result<String, ChaosError>` - For example `Wednesday 3 July 2030 at
+///   10:00 AM (Australia/Sydney)`, or a bad request when the time zone is
+///   missing or unknown
+pub fn local_time(settings: &InterviewSettings, time: DateTime<Utc>) -> Result<String, ChaosError> {
+    let name = settings
+        .timezone
+        .as_deref()
+        .ok_or_else(|| missing_settings(settings))?;
+    let local = time.with_timezone(&parse_timezone(name)?);
+    Ok(format!(
+        "{} ({name})",
+        local.format("%A %-d %B %Y at %-I:%M %p")
+    ))
+}
+
+/// Finds a time zone by its IANA name.
+fn parse_timezone(name: &str) -> Result<Tz, ChaosError> {
+    name.parse().map_err(|_| {
+        ChaosError::BadRequestWithMessage(format!("Unknown interview time zone: {name}"))
+    })
+}
+
+/// Translates an interview or hold into a meeting.
+fn to_meeting(interview: &PanelBooking) -> Meeting {
+    let booking = &interview.booking;
+    Meeting {
+        id: booking.id,
+        interval: to_interval(&booking.time),
+        panel: Panel {
+            members: interview
+                .seats
+                .iter()
+                .map(|seat| PanelMember {
+                    person_id: seat.user_id,
+                    group_id: seat.campaign_role_id,
+                })
+                .collect(),
+            groups_covered: booking.campaign_role_ids.clone(),
+        },
+        held: matches!(booking.state, BookingState::Held { .. }),
+    }
+}
+
+/// Translates what happens to a meeting; returns the booking's ID with it.
+fn from_outcome(outcome: EditOutcome) -> (i64, EditEffect) {
+    match outcome {
+        EditOutcome::Swap {
+            meeting_id,
+            to_person,
+            group_id,
+        } => (
+            meeting_id,
+            EditEffect::Swap(PanelSeat {
+                user_id: to_person,
+                campaign_role_id: group_id,
+            }),
+        ),
+        EditOutcome::Leave { meeting_id } => (meeting_id, EditEffect::Leave),
+        EditOutcome::Rebook { meeting_id } => (meeting_id, EditEffect::Rebook),
+        EditOutcome::ReleaseHold { meeting_id } => (meeting_id, EditEffect::ReleaseHold),
+    }
+}
+
 /// Translates a director, with their hours and bookings, into a person.
 ///
 /// Every booking makes them busy, but only those within the interview period
@@ -249,8 +370,18 @@ fn to_person(
         .iter()
         .filter(|time| time.starts_at < period_ends_at && time.ends_at > period_starts_at)
         .count();
-    let rules = director
-        .rules
+    Ok(Person {
+        id: director.user_id,
+        rules: to_weekly_rules(&director.rules)?,
+        overrides: to_date_overrides(&director.overrides)?,
+        booked: director.booked.iter().map(to_interval).collect(),
+        load: convert(in_period, "number of bookings")?,
+    })
+}
+
+/// Translates weekly hours.
+fn to_weekly_rules(rules: &[AvailabilityRule]) -> Result<Vec<WeeklyRule>, ChaosError> {
+    rules
         .iter()
         .map(|rule| {
             let (start_minute, end_minute) = to_minutes(&rule.hours)?;
@@ -260,9 +391,12 @@ fn to_person(
                 end_minute,
             })
         })
-        .collect::<Result<_, ChaosError>>()?;
-    let overrides = director
-        .overrides
+        .collect()
+}
+
+/// Translates the dates that replace the weekly hours.
+fn to_date_overrides(overrides: &[AvailabilityOverride]) -> Result<Vec<DateOverride>, ChaosError> {
+    overrides
         .iter()
         .map(|day| {
             Ok(DateOverride {
@@ -274,14 +408,7 @@ fn to_person(
                     .collect::<Result<_, _>>()?,
             })
         })
-        .collect::<Result<_, ChaosError>>()?;
-    Ok(Person {
-        id: director.user_id,
-        rules,
-        overrides,
-        booked: director.booked.iter().map(to_interval).collect(),
-        load: convert(in_period, "number of bookings")?,
-    })
+        .collect()
 }
 
 /// Translates a campaign role and its directors into a group.
