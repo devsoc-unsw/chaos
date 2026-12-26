@@ -94,6 +94,11 @@ pub fn to_pool(state: &InterviewState, from: DateTime<Utc>) -> Result<Option<Poo
 /// booking cutoff or over; moving a follow-up asks for the ones it covers plus
 /// those without an interview.
 ///
+/// The main interview is full length. So is one that asks for a role preferred
+/// over every role in the applicant's other interviews, such as when their main
+/// interview was cancelled and a follow-up remains. Any other is a shorter
+/// follow-up.
+///
 /// # Arguments
 ///
 /// * `settings` - The campaign's interview settings
@@ -127,12 +132,15 @@ pub fn to_request(
 
     // The main interview covers the most preferred role of any interview. With
     // none booked yet, the one being asked for will be it.
-    let main = confirmed.iter().min_by_key(|booking| {
+    let best_rank = |role_ids: &[i64]| {
         roles
             .iter()
-            .position(|role| booking.campaign_role_ids.contains(&role.campaign_role_id))
+            .position(|role| role_ids.contains(&role.campaign_role_id))
             .unwrap_or(usize::MAX)
-    });
+    };
+    let main = confirmed
+        .iter()
+        .min_by_key(|booking| best_rank(&booking.campaign_role_ids));
     let is_main = main.map(|booking| booking.id) == replaces;
 
     // Moving the main interview may take over ports from upcoming follow-ups,
@@ -156,7 +164,12 @@ pub fn to_request(
         return Ok(None);
     }
 
-    let meeting_minutes = if is_main {
+    let requested_rank = best_rank(&groups_by_preference);
+    let outranks_the_rest = confirmed
+        .iter()
+        .filter(|booking| Some(booking.id) != replaces)
+        .all(|booking| requested_rank < best_rank(&booking.campaign_role_ids));
+    let meeting_minutes = if is_main || outranks_the_rest {
         None
     } else {
         Some(convert(settings.followup_minutes, "follow-up length")?)

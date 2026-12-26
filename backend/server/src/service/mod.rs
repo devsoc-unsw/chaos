@@ -9,7 +9,7 @@
 //! - `campaign`: Handles campaign-related operations
 //! - `comment`: Handles comment-related operations
 //! - `email_template`: Manages email template operations
-//! - `interview`: Loads interview state and locks a campaign's bookings and availability
+//! - `interview`: Holds, confirms, moves and cancels interviews, and saves directors' hours
 //! - `interview_scheduling`: Translates interview data to and from the `scheduler` crate
 //! - `jwt`: Handles JWT token generation and validation
 //! - `oauth2`: Manages OAuth2 authentication flow

@@ -456,6 +456,21 @@ fn uncovered_ports_and_own_bookings_map_to_request() {
         (vec![MARKETING, EVENTS, DESIGN], None)
     );
 
+    // Booking that port on its own is full length too, and so is moving a
+    // follow-up to cover it. The ports already covered are still left out.
+    assert_eq!(requested(&only, None), (vec![MARKETING, DESIGN], None));
+    let follow_ups = application(
+        &ports,
+        vec![
+            booking(MAIN, 2, Confirmed, &[EVENTS]),
+            booking(FOLLOW_UP, 3, Confirmed, &[DESIGN]),
+        ],
+    );
+    assert_eq!(
+        requested(&follow_ups, Some(FOLLOW_UP)),
+        (vec![MARKETING, DESIGN], None)
+    );
+
     // Every port covered: nothing to ask for.
     let all = [MARKETING, EVENTS, DESIGN];
     let done = application(&ports, vec![booking(MAIN, 2, Confirmed, &all)]);

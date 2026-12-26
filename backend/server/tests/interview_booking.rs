@@ -423,6 +423,21 @@ async fn followup_offers_only_uncovered_ports(pool: PgPool) {
     );
 }
 
+/// The follow-up that remains doesn't make the first choice a follow-up.
+#[sqlx::test(migrations = "../migrations")]
+async fn rebooking_the_main_interview_keeps_its_length(pool: PgPool) {
+    let t = TwoPorts::new(&pool).await;
+    let main = book(&pool, t.alex, &choice(WED_11_00, &[t.f.role_id])).await;
+    book(&pool, t.alex, &choice(WED_12_00, &[t.events])).await;
+    try_cancel(&pool, t.alex, main).await.unwrap();
+
+    let again = held(try_hold(&pool, t.alex, &choice(WED_11_00, &[t.f.role_id])).await);
+    assert_eq!(
+        again.time.ends_at - again.time.starts_at,
+        TimeDelta::minutes(30)
+    );
+}
+
 /// The Events director is free at 10:15, but the applicant isn't.
 #[sqlx::test(migrations = "../migrations")]
 async fn followup_never_overlaps_own_interview(pool: PgPool) {
