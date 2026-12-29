@@ -19,9 +19,9 @@ pub struct Seeder {
 }
 
 pub async fn init() -> Seeder {
-    let seeder = Seeder {
-        app_state: init_app_state().await,
-    };
+    // The seeder never writes to SpiceDB, so it has no ZedTokens to apply.
+    let (app_state, _spicedb_token_rx) = init_app_state().await;
+    let seeder = Seeder { app_state };
 
     seeder
 }
