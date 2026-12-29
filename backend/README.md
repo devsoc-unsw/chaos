@@ -11,22 +11,60 @@ CHAOS' backend is implemented in Rust and for data persistence, we use PostgreSQ
 
 ## Dev Setup
 
-### Backend Development
-To run the backend in a dev/testing environment:
-1. Install `docker-compose` (see [official installation guide](https://docs.docker.com/compose/install/)).
-2. Navigate to the directory this file is in (`backend`) in your terminal (not `backend/server`).
-3. Possibly terminate any running instances of postgres, as the dockerized postgres we will spawn uses the same default port, so the two might interefere with each other.
-4. If you are using WSL/Linux, install the OpenSSL development package with `sudo apt install libssl-dev`.
-5. Run `./setup-dev-env.sh` (you might have to make it executable before with `chmod +x setup-dev-env.sh`), which should drop you into a new shell that has the required tools installed. This will install the SQLx CLI (for managing database transactions) and start a Postgres container in Docker.
-6. Now open a **new** terminal session to complete the following tasks, keeping the shell script from above running.
-7. From the `backend` directory, generate the SpiceDB gRPC bindings with `buf generate buf.build/authzed/api --include-imports --template buf.gen.yaml` (requires the [`buf` CLI](https://buf.build/docs/installation)). These bindings are not committed, so this must be run after a fresh checkout and whenever the SpiceDB API changes.
-8. Seed the database with demo data by running `cargo run -- --email <YOUR_GMAIL>` in the `backend/database-seeding` folder.
-9. Now, go back to the `backend/server` directory and you should be able to `cargo build` successfully.
-10. Once you exit out of the newly created shell from step 5 (e.g. type `exit`, or kill the terminal), the dockerized postgres instance should automatically be torn down, so it's not unnecessarily running in the background all the time.
-11. To resume development, open the Docker Desktop app and press the play button on the right of the "backend" group under the "Containers" tab. This will start the Postgres container. To shut down the container, press the stop button that has replaced the play button.
+### Start the dev container
+
+You need Docker with Compose 2.24 or later. From the root of the repository, run:
+
+```sh
+docker compose -f docker-compose.local.yml up -d --build --wait
+```
+
+This starts Postgres, SpiceDB, Sequin and a container with every tool the project needs. It also generates the SpiceDB bindings and runs the database migrations. The first run takes several minutes. The command returns when everything is ready.
+
+You can run it again at any time, but `--build` can restart the dev container and stop what is running in it. Your files and data are kept. To start the containers again without that, leave out `--build`. You need it only when the `Dockerfile` changes.
+
+In VS Code, **Dev Containers: Reopen in Container** starts the same containers.
+
+### Run the project
+
+Open a shell in the dev container:
+
+```sh
+docker compose -f docker-compose.local.yml exec dev-container bash
+```
+
+Then run each of these in its own shell:
+
+- **Backend:** `cd backend/server && cargo run`, which serves <http://localhost:8080>.
+- **Frontend:** `cd frontend-nextjs && bun install && bun run dev`, which serves <http://localhost:3000>.
+
+### Seed the database
+
+In the dev container, from `backend`, run:
+
+```sh
+./setup-admin-db-dev.sh <your-gmail>
+```
+
+This **deletes everything in your local database**, adds demo data, and gives your account the superuser role. To get an empty database instead, run `./reset-db-dev.sh`.
+
+Permissions come from SpiceDB. Sequin fills it by calling the backend, so new permissions only take effect while the backend is running.
+
+Don't drop the database by hand. That removes the replication slot Sequin reads from, and Sequin doesn't recover from it. If that has happened, [start again with empty data](#if-something-goes-wrong).
+
+### Use your own settings
+
+The containers start with placeholder settings from `.devcontainer/dev.env`. To sign in with Google, upload files or send email, put your real `GOOGLE_*`, `S3_*` and `SMTP_*` values in `backend/.env`, then run the `up` command again. The addresses and keys for Postgres, SpiceDB and Sequin always come from `docker-compose.local.yml`.
+
+### If something goes wrong
+
+- **`up` fails:** run `docker compose -f docker-compose.local.yml logs dev-container` to see which setup step failed.
+- **The database is broken or was dropped, or an applied migration has changed or is missing** (for example, after switching branches)**:** run `docker compose -f docker-compose.local.yml down -v`, then the `up` command. This deletes all data in the containers, including build caches.
+- **On Linux, `bun install` outside the container says permission denied:** run `sudo chown "$USER" frontend-nextjs/node_modules frontend-nextjs/.next`. Docker creates these empty folders as root.
+- **A port is already in use:** stop the other program. The stack uses ports 3000, 5432, 5434, 7376, 8080, 8443 and 50051.
 
 ### Authentication
-Some routes are only accessible by Users/Admins/SuperAdmins. To login your browser with a respective User/Admin/SuperAdmin cookie, seed your database as above (step 5), and then call one of the following routes in your browser:
+Some routes are only accessible by Users/Admins/SuperAdmins. To login your browser with a respective User/Admin/SuperAdmin cookie, [seed your database](#seed-the-database), and then call one of the following routes in your browser:
 - **Normal User:** `/api/v1/dev/user_login`
 - **Organisation Admin User:** `/api/v1/dev/org_admin_login`
 - **Super Admin User:** `/api/v1/dev/super_admin_login`
@@ -73,12 +111,6 @@ Request -> Middleware (optional) -> Handler -> Service -> Middleware (Optional) 
 
 ### Storage
 - Object storage
-
-### Setup the Rust Authzed API
-- Run brew install bufbuild/buf/buf
-- Then run this bash "buf generate buf.build/authzed/api:main \
-  --include-imports \
-  --template buf.gen.yaml"
 
 ### Working with SpiceDB in the backend
 1. Make changes to the schema in `spicedb/schema.yaml`
