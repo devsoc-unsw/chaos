@@ -1,19 +1,12 @@
 {
   "name": "Chaos Dev Container",
-  "dockerComposeFile": "docker-compose.yml",
-  "service": "app",
-  "workspaceFolder": "/workspaces/chaos",
-  "features": {
-    "ghcr.io/devcontainers/features/node:1": {
-      "version": "lts"
-    },
-    "ghcr.io/devcontainers/features/rust:1": {
-      "version": "latest"
-    },
-    "ghcr.io/michidk/devcontainers-features/bun:1": {
-      "version": "latest"
-    }
-  },
+  "dockerComposeFile": "../docker-compose.local.yml",
+  "service": "dev-container",
+  "workspaceFolder": "/home/dev/chaos",
+  "remoteUser": "dev",
+  // The compose command runs start.sh, which does the setup and the uid mapping.
+  "overrideCommand": false,
+  "updateRemoteUserUID": false,
   "customizations": {
     "vscode": {
       "extensions": [
@@ -21,7 +14,5 @@
         "DBCode.dbcode"
       ]
     }
-  },
-  "postCreateCommand": "bash .devcontainer/post-create.sh",
-  "remoteUser": "vscode"
+  }
 }
