@@ -54,6 +54,9 @@ jobs:
           echo "CHAOS_SUPER_USER_EMAIL=me@example.com" >> backend/.env
           echo "SPICEDB_GRPC_ENDPOINT=http://spicedb:50051" >> backend/.env
           echo "SPICEDB_KEY=test-secret" >> backend/.env
+          echo "FRONTEND_URL=http://localhost:3000" >> backend/.env
+          echo "COOKIE_DOMAIN=localhost" >> backend/.env
+          echo "SEQUIN_WEBHOOK_SECRET=test_secret" >> backend/.env
       # selecting a toolchain either by action or manual `rustup` calls should happen
       # before the plugin, as it uses the current rustc version as its cache key
       - uses: actions-rs/toolchain@v1
