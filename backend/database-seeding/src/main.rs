@@ -1,5 +1,5 @@
-use clap::Parser;
 use crate::seeder::*;
+use clap::Parser;
 pub mod seeder;
 
 /// Seed data for development use
@@ -13,7 +13,8 @@ struct Args {
 
 #[tokio::main]
 async fn main() {
-    dotenvy::dotenv().expect("Failed to load .env");
+    // Env vars may be set without a .env file, e.g. via Docker.
+    dotenvy::dotenv().ok();
     let args = Args::parse();
 
     let seeder = init().await;
