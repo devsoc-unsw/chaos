@@ -1,18 +1,10 @@
 services:
   dev-container:
-    container_name: chaos-dev-container
-    build:
-      context: .
-      dockerfile: Dockerfile
-      args:
-        # Match the host user so bind-mounted files are not owned by root.
-        #   USER_UID=$(id -u) USER_GID=$(id -g) docker compose -f docker-compose.local.yml up -d --build
-        USER_UID: ${USER_UID:-1000}
-        USER_GID: ${USER_GID:-1000}
-    image: ghcr.io/devsoc-unsw/chaos-devcontainer:latest
-    user: dev
-    stdin_open: true
-    tty: true
+    # No `image:` on purpose. Compose names the build after the project, so it
+    # cannot shadow the published ghcr.io/devsoc-unsw/chaos-devcontainer tag.
+    build: .
+    command: .devcontainer/start.sh
+    init: true
 
     ports:
       # Expose dev server ports
@@ -20,8 +12,19 @@ services:
       - "8080:8080"
     volumes:
       - ./:/home/dev/chaos
+      # Linux build output, kept apart from anything built on the host.
+      - cargo-registry:/home/dev/.cargo/registry
+      - cargo-target:/home/dev/target
+      - frontend-node-modules:/home/dev/chaos/frontend-nextjs/node_modules
+      - frontend-next:/home/dev/chaos/frontend-nextjs/.next
+    # Later sources win: dev.env, then your own backend/.env, then `environment`.
+    env_file:
+      - path: .devcontainer/dev.env
+      - path: backend/.env
+        required: false
     environment:
       - NODE_ENV=development
+      - CARGO_TARGET_DIR=/home/dev/target
       - DATABASE_URL=postgres://postgres:password@db:5432/chaos
       # UPDATE: Use the same value as SPICEDB_GRPC_PRESHARED_KEY below.
       - SPICEDB_GRPC_PRESHARED_KEY=replace-with-a-local-secret
@@ -46,9 +49,12 @@ services:
       db:
         condition: service_healthy
       spicedb:
-        # The published SpiceDB image is minimal and does not include a shell or
-        # grpc_health_probe. Its own dependency still waits for migrations.
-        condition: service_started
+        condition: service_healthy
+    # start.sh creates this file once setup succeeds.
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/setup-complete"]
+      interval: 5s
+      start_period: 10m
 
   db:
     image: postgres:17
@@ -66,10 +72,12 @@ services:
     volumes:
       - chaos-postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: [ "CMD-SHELL", "pg_isready -U postgres -d chaos" ]
+      # Over TCP, because the image's first-run init server only has a socket.
+      test: [ "CMD-SHELL", "pg_isready -h localhost -U postgres -d chaos" ]
       interval: 5s
       timeout: 5s
       retries: 5
+      start_period: 1m
 
   # SpiceDB uses its own PostgreSQL database so its migrations and tables stay
   # separate from the Chaos application database above.
@@ -91,10 +99,11 @@ services:
     volumes:
       - spicedb-postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U spicedb -d spicedb"]
+      test: ["CMD-SHELL", "pg_isready -h localhost -U spicedb -d spicedb"]
       interval: 3s
       timeout: 3s
       retries: 5
+      start_period: 1m
 
   # Run SpiceDB datastore migrations before starting the API service.
   spicedb-migrate:
@@ -148,6 +157,10 @@ services:
     depends_on:
       spicedb-migrate:
         condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "grpc_health_probe", "-addr=localhost:50051"]
+      interval: 5s
+      start_period: 1m
 
   # Sequin keeps its own sink configuration and replication bookkeeping in
   # Postgres, separate from both the Chaos database above and the SpiceDB one.
@@ -163,10 +176,11 @@ services:
     volumes:
       - sequin-postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U sequin -d sequin"]
+      test: ["CMD-SHELL", "pg_isready -h localhost -U sequin -d sequin"]
       interval: 3s
       timeout: 3s
       retries: 5
+      start_period: 1m
 
   # Sequin uses Redis to assist change delivery.
   sequin-redis:
@@ -223,8 +237,19 @@ services:
         condition: service_healthy
       sequin-redis:
         condition: service_started
+      # sequin.yaml publishes tables that only exist once migrations have run.
+      dev-container:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:7376/health"]
+      interval: 5s
+      start_period: 2m
 
 volumes:
+  cargo-registry:
+  cargo-target:
+  frontend-node-modules:
+  frontend-next:
   chaos-postgres-data:
   spicedb-postgres-data:
   sequin-postgres-data:
