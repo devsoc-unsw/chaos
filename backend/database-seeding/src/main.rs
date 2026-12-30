@@ -14,7 +14,9 @@ struct Args {
 #[tokio::main]
 async fn main() {
     // Env vars may be set without a .env file, e.g. via Docker.
-    dotenvy::dotenv().ok();
+    if let Err(error) = dotenvy::dotenv() {
+        assert!(error.not_found(), "Could not load .env: {error}");
+    }
     let args = Args::parse();
 
     let seeder = init().await;
